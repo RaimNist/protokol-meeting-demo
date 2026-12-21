@@ -102,9 +102,6 @@ async function summarizeWithOrca(text: string, key: string, fetcher: typeof fetc
   }
 
   const result = record(await response.json())
-  if (result.model !== orcaModel && result.model !== "deepseek/deepseek-v4.1-flash-1214") {
-    throw new ProviderError(502, "Провайдер вернул ответ другой модели.")
-  }
   const choices = result.choices
   if (!Array.isArray(choices) || !choices.length) throw new Error("Missing choices")
   const choice = record(choices[0])
