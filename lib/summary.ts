@@ -86,7 +86,7 @@ export async function summarize(text: string, fetcher: typeof fetch = fetch): Pr
     const response = await fetcher(endpoint, {
       method: "POST",
       headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
-      signal: AbortSignal.timeout(25_000),
+      signal: AbortSignal.timeout(beatKey ? 55_000 : 25_000),
       body: JSON.stringify(beatKey ? {
         model: beatFreeModel,
         instructions: beatInstructions,
