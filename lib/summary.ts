@@ -63,7 +63,8 @@ export class ProviderError extends Error {
 
 const freeModel = "deepseek/deepseek-v4.1-flash-1214:free"
 const beatFreeModel = "deepseek-v4.1-flash-free"
-const beatInstructions = `${instructions}
+const modelScopeModel = "deepseek-ai/DeepSeek-V4.1-Flash-1214"
+const jsonInstructions = `${instructions}
 Верни только JSON без пояснений. Формат: {"summary":"краткое резюме","tasks":[{"title":"действие","assignee":null,"deadline":null}]}. У всех задач должны быть эти три поля. Вместо null подставь строку, только если она указана в тексте.`
 
 function unwrapJson(text: string): string {
@@ -72,7 +73,49 @@ function unwrapJson(text: string): string {
   return fenced?.[1] ?? clean
 }
 
+async function summarizeWithModelScope(text: string, key: string, fetcher: typeof fetch): Promise<Summary> {
+  const response = await fetcher("https://api-inference.modelscope.cn/v1/chat/completions", {
+    method: "POST",
+    headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
+    signal: AbortSignal.timeout(55_000),
+    body: JSON.stringify({
+      model: modelScopeModel,
+      messages: [
+        { role: "system", content: jsonInstructions },
+        { role: "user", content: text },
+      ],
+      stream: false,
+      max_tokens: 3000,
+      temperature: 0.1,
+    }),
+  })
+
+  if (response.status === 402 || response.status === 429) {
+    throw new ProviderError(429, "Бесплатный лимит обработки исчерпан. Попробуйте позже.")
+  }
+  if (response.status === 401 || response.status === 403) {
+    throw new ProviderError(502, "Провайдер отклонил запрос. Проверьте ключ и доступ к модели.")
+  }
+  if (!response.ok) {
+    console.warn("ModelScope request failed", { status: response.status })
+    throw new ProviderError(502, "Сервис обработки не ответил. Попробуйте позже.")
+  }
+
+  const result = record(await response.json())
+  if (result.model !== modelScopeModel && result.model !== "DeepSeek-V4.1-Flash-1214") {
+    throw new ProviderError(502, "Провайдер вернул ответ другой модели.")
+  }
+  const choices = result.choices
+  if (!Array.isArray(choices) || !choices.length) throw new Error("Missing choices")
+  const choice = record(choices[0])
+  if (choice.finish_reason !== "stop") throw new Error("Incomplete response")
+  const { content, refusal } = record(choice.message)
+  if (refusal || typeof content !== "string") throw new Error("Missing model output")
+  return parseSummary(JSON.parse(unwrapJson(content)))
+}
+
 export async function summarize(text: string, fetcher: typeof fetch = fetch): Promise<Summary> {
+  const modelScopeKey = process.env.MODELSCOPE_API_KEY?.trim()
   const beatKey = process.env.BEATAPI_API_KEY?.trim()
   const openRouterKey = process.env.OPENROUTER_API_KEY?.trim()
   const key = beatKey || openRouterKey || process.env.OPENAI_API_KEY?.trim()
@@ -81,15 +124,16 @@ export async function summarize(text: string, fetcher: typeof fetch = fetch): Pr
     : openRouterKey
       ? "https://openrouter.ai/api/v1/responses"
       : "https://api.openai.com/v1/responses"
-  if (!key) throw new ProviderError(503, "Сервис обработки не настроен. Попробуйте позже.")
+  if (!key && !modelScopeKey) throw new ProviderError(503, "Сервис обработки не настроен. Попробуйте позже.")
   try {
+    if (modelScopeKey) return await summarizeWithModelScope(text, modelScopeKey, fetcher)
     const response = await fetcher(endpoint, {
       method: "POST",
       headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
       signal: AbortSignal.timeout(beatKey ? 55_000 : 25_000),
       body: JSON.stringify(beatKey ? {
         model: beatFreeModel,
-        instructions: beatInstructions,
+        instructions: jsonInstructions,
         input: text,
         max_output_tokens: 3000,
       } : {
