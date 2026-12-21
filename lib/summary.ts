@@ -63,7 +63,7 @@ export class ProviderError extends Error {
 
 const freeModel = "deepseek/deepseek-v4.1-flash-1214:free"
 const beatFreeModel = "deepseek-v4.1-flash-free"
-const modelScopeModel = "deepseek-ai/DeepSeek-V4.1-Flash-1214"
+const orcaModel = "deepseek/deepseek-v4.1-flash-1214-free"
 const jsonInstructions = `${instructions}
 Верни только JSON без пояснений. Формат: {"summary":"краткое резюме","tasks":[{"title":"действие","assignee":null,"deadline":null}]}. У всех задач должны быть эти три поля. Вместо null подставь строку, только если она указана в тексте.`
 
@@ -73,13 +73,13 @@ function unwrapJson(text: string): string {
   return fenced?.[1] ?? clean
 }
 
-async function summarizeWithModelScope(text: string, key: string, fetcher: typeof fetch): Promise<Summary> {
-  const response = await fetcher("https://api-inference.modelscope.cn/v1/chat/completions", {
+async function summarizeWithOrca(text: string, key: string, fetcher: typeof fetch): Promise<Summary> {
+  const response = await fetcher("https://api.orcarouter.ai/v1/chat/completions", {
     method: "POST",
     headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
     signal: AbortSignal.timeout(55_000),
     body: JSON.stringify({
-      model: modelScopeModel,
+      model: orcaModel,
       messages: [
         { role: "system", content: jsonInstructions },
         { role: "user", content: text },
@@ -97,12 +97,12 @@ async function summarizeWithModelScope(text: string, key: string, fetcher: typeo
     throw new ProviderError(502, "Провайдер отклонил запрос. Проверьте ключ и доступ к модели.")
   }
   if (!response.ok) {
-    console.warn("ModelScope request failed", { status: response.status })
+    console.warn("OrcaRouter request failed", { status: response.status })
     throw new ProviderError(502, "Сервис обработки не ответил. Попробуйте позже.")
   }
 
   const result = record(await response.json())
-  if (result.model !== modelScopeModel && result.model !== "DeepSeek-V4.1-Flash-1214") {
+  if (result.model !== orcaModel && result.model !== "deepseek/deepseek-v4.1-flash-1214") {
     throw new ProviderError(502, "Провайдер вернул ответ другой модели.")
   }
   const choices = result.choices
@@ -115,7 +115,7 @@ async function summarizeWithModelScope(text: string, key: string, fetcher: typeo
 }
 
 export async function summarize(text: string, fetcher: typeof fetch = fetch): Promise<Summary> {
-  const modelScopeKey = process.env.MODELSCOPE_API_KEY?.trim()
+  const orcaKey = process.env.ORCAROUTER_API_KEY?.trim()
   const beatKey = process.env.BEATAPI_API_KEY?.trim()
   const openRouterKey = process.env.OPENROUTER_API_KEY?.trim()
   const key = beatKey || openRouterKey || process.env.OPENAI_API_KEY?.trim()
@@ -124,9 +124,9 @@ export async function summarize(text: string, fetcher: typeof fetch = fetch): Pr
     : openRouterKey
       ? "https://openrouter.ai/api/v1/responses"
       : "https://api.openai.com/v1/responses"
-  if (!key && !modelScopeKey) throw new ProviderError(503, "Сервис обработки не настроен. Попробуйте позже.")
+  if (!key && !orcaKey) throw new ProviderError(503, "Сервис обработки не настроен. Попробуйте позже.")
   try {
-    if (modelScopeKey) return await summarizeWithModelScope(text, modelScopeKey, fetcher)
+    if (orcaKey) return await summarizeWithOrca(text, orcaKey, fetcher)
     const response = await fetcher(endpoint, {
       method: "POST",
       headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
