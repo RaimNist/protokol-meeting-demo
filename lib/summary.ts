@@ -62,20 +62,37 @@ export class ProviderError extends Error {
 }
 
 const freeModel = "deepseek/deepseek-v4.1-flash-1214:free"
+const beatFreeModel = "deepseek-v4.1-flash-free"
+const beatInstructions = `${instructions}
+Верни только JSON без пояснений. Формат: {"summary":"краткое резюме","tasks":[{"title":"действие","assignee":null,"deadline":null}]}. У всех задач должны быть эти три поля. Вместо null подставь строку, только если она указана в тексте.`
+
+function unwrapJson(text: string): string {
+  const clean = text.trim()
+  const fenced = /^```(?:json)?\s*([\s\S]*?)\s*```$/i.exec(clean)
+  return fenced?.[1] ?? clean
+}
 
 export async function summarize(text: string, fetcher: typeof fetch = fetch): Promise<Summary> {
+  const beatKey = process.env.BEATAPI_API_KEY?.trim()
   const openRouterKey = process.env.OPENROUTER_API_KEY?.trim()
-  const key = openRouterKey || process.env.OPENAI_API_KEY?.trim()
-  const endpoint = openRouterKey
-    ? "https://openrouter.ai/api/v1/responses"
-    : "https://api.openai.com/v1/responses"
+  const key = beatKey || openRouterKey || process.env.OPENAI_API_KEY?.trim()
+  const endpoint = beatKey
+    ? "https://direct.beatapi.io/v1/responses"
+    : openRouterKey
+      ? "https://openrouter.ai/api/v1/responses"
+      : "https://api.openai.com/v1/responses"
   if (!key) throw new ProviderError(503, "Сервис обработки не настроен. Попробуйте позже.")
   try {
     const response = await fetcher(endpoint, {
       method: "POST",
       headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
       signal: AbortSignal.timeout(25_000),
-      body: JSON.stringify({
+      body: JSON.stringify(beatKey ? {
+        model: beatFreeModel,
+        instructions: beatInstructions,
+        input: text,
+        max_output_tokens: 3000,
+      } : {
         ...(openRouterKey
           ? {
             model: freeModel,
@@ -93,11 +110,18 @@ export async function summarize(text: string, fetcher: typeof fetch = fetch): Pr
         text: { format: { type: "json_schema", name: "meeting_summary", strict: true, schema } },
       }),
     })
-    if (openRouterKey && response.status === 429) {
+    if ((beatKey || openRouterKey) && response.status === 429) {
       throw new ProviderError(429, "Бесплатный сервис временно ограничил запросы. Попробуйте позже.")
+    }
+    if ((beatKey || openRouterKey) && (response.status === 401 || response.status === 403)) {
+      throw new ProviderError(502, "Провайдер отклонил запрос. Проверьте ключ и доступ к бесплатной модели.")
+    }
+    if (!beatKey && openRouterKey && response.status === 404) {
+      throw new ProviderError(502, "OpenRouter сейчас не нашёл доступный маршрут для бесплатной модели.")
     }
     if (!response.ok) throw new Error("Provider unavailable")
     const result = record(await response.json())
+    if (beatKey && result.model !== beatFreeModel) throw new Error("Unexpected model")
     if (result.status !== "completed" || !Array.isArray(result.output)) throw new Error("Incomplete response")
     const parts: string[] = []
     for (const item of result.output) {
@@ -109,7 +133,8 @@ export async function summarize(text: string, fetcher: typeof fetch = fetch): Pr
         if (part.type === "output_text" && typeof part.text === "string") parts.push(part.text)
       }
     }
-    return parseSummary(JSON.parse(parts.join("")))
+    const answer = parts.join("")
+    return parseSummary(JSON.parse(beatKey ? unwrapJson(answer) : answer))
   } catch (error) {
     if (error instanceof ProviderError) throw error
     if (error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError")) {

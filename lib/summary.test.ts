@@ -123,3 +123,47 @@ test("the free route pins the exact model and never retries on a paid endpoint",
     else process.env.OPENROUTER_API_KEY = originalOpenRouterKey
   }
 })
+
+test("BeatAPI is opt-in and does not fall back to another provider", async () => {
+  const names = ["BEATAPI_API_KEY", "OPENROUTER_API_KEY", "OPENAI_API_KEY"] as const
+  const old = names.map(name => process.env[name])
+  process.env.BEATAPI_API_KEY = "local-beat-test"
+  process.env.OPENROUTER_API_KEY = "local-openrouter-test"
+  process.env.OPENAI_API_KEY = "local-openai-test"
+  let calls = 0
+  let code = 200
+  const fakeProvider: typeof fetch = async (endpoint, init) => {
+    calls++
+    assert.equal(endpoint, "https://direct.beatapi.io/v1/responses")
+    assert.equal(new Headers(init?.headers).get("authorization"), "Bearer local-beat-test")
+    const body = JSON.parse(String(init?.body))
+    assert.equal(body.model, "deepseek-v4.1-flash-free")
+    assert.equal(body.input, "Аня подготовит макет.")
+    assert.match(body.instructions, /Верни только JSON/)
+    assert.equal(body.text, undefined)
+    return Response.json({
+      status: "completed",
+      model: "deepseek-v4.1-flash-free",
+      output: [{ type: "message", content: [{
+        type: "output_text",
+        text: '\x60\x60\x60json\n{"summary":"Согласовали подготовку макета","tasks":[{"title":"Подготовить макет","assignee":"Аня","deadline":null}]}\n\x60\x60\x60',
+      }] }],
+    }, { status: code })
+  }
+  try {
+    assert.deepEqual(await summarize("Аня подготовит макет.", fakeProvider), {
+      summary: "Согласовали подготовку макета",
+      tasks: [{ title: "Подготовить макет", assignee: "Аня", deadline: undefined }],
+    })
+    for (const [status, expected] of [[401, 502], [429, 429], [503, 502]]) {
+      code = status
+      await assert.rejects(() => summarize("Аня подготовит макет.", fakeProvider), { status: expected })
+    }
+    assert.equal(calls, 4)
+  } finally {
+    names.forEach((name, i) => {
+      if (old[i] === undefined) delete process.env[name]
+      else process.env[name] = old[i]
+    })
+  }
+})
